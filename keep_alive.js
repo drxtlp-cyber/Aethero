@@ -7,6 +7,7 @@ import { fork } from 'node:child_process'
 const PORT = Number(process.env.PORT || 10000)
 const PANEL_TOKEN = process.env.PANEL_TOKEN || ''
 const MAIN_PATH = process.env.MAIN_PATH || './core/main.js'
+const STORAGE_DIR = process.env.STORAGE || '/tmp/aethero-storage'
 
 const MAX_LOGS = 250
 const logs = []
@@ -17,6 +18,7 @@ let lastRawQr = null
 let restartTimer = null
 let stopping = false
 let qrCooldownUntil = 0
+let startingChild = false
 
 function pushLog(line) {
   const time = new Date().toLocaleTimeString('es-EC', {
@@ -63,26 +65,54 @@ function resolveMainEntry() {
   return null
 }
 
+function ensureStorageDirs() {
+  const base = path.resolve(STORAGE_DIR)
+  fs.mkdirSync(path.join(base, 'creds'), { recursive: true })
+  fs.mkdirSync(path.join(base, 'store'), { recursive: true })
+  fs.mkdirSync(path.join(base, 'temp'), { recursive: true })
+  return base
+}
+
 function startChild() {
-  if (child) return
+  if (child || startingChild) return
+  startingChild = true
   stopping = false
+  clearTimeout(restartTimer)
 
   const entry = resolveMainEntry()
   if (!entry) {
+    startingChild = false
     status = 'error'
     pushLog(`No encontré main.js (MAIN_PATH=${MAIN_PATH})`)
     return
   }
 
-  status = 'running'
-  pushLog(`Iniciando proceso hijo de Aethero (${entry})...`)
+  let storageAbs
+  try {
+    storageAbs = ensureStorageDirs()
+  } catch (err) {
+    startingChild = false
+    status = 'error'
+    pushLog(`[ERR] No pude crear STORAGE (${STORAGE_DIR}): ${err.message}`)
+    return
+  }
 
-  child = fork(entry, [], {
-    env: process.env,
+  status = 'running'
+  pushLog(`Iniciando Aethero (${entry}) con STORAGE=${storageAbs}...`)
+
+  const childEnv = {
+    ...process.env,
+    STORAGE: storageAbs
+  }
+
+  const currentChild = fork(entry, [], {
+    env: childEnv,
     stdio: ['pipe', 'pipe', 'pipe', 'ipc']
   })
+  child = currentChild
+  startingChild = false
 
-  child.stdout?.on('data', (chunk) => {
+  currentChild.stdout?.on('data', (chunk) => {
     const text = chunk.toString().trim()
     if (!text) return
     for (const line of text.split(/\r?\n/)) {
@@ -90,7 +120,7 @@ function startChild() {
     }
   })
 
-  child.stderr?.on('data', (chunk) => {
+  currentChild.stderr?.on('data', (chunk) => {
     const text = chunk.toString().trim()
     if (!text) return
     for (const line of text.split(/\r?\n/)) {
@@ -98,18 +128,24 @@ function startChild() {
     }
   })
 
-  child.on('message', (msg) => {
+  currentChild.on('message', (msg) => {
+    if (currentChild !== child) return
+
     if (msg?.type === 'pairing' && msg?.event === 'qr-code') {
       lastQrImage = msg?.data?.qrCodeImage || null
       lastRawQr = msg?.data?.rawQrCode || null
       status = 'qr_ready'
-      pushLog('[IPC] QR actualizado listo en /qr')
+      const now = Date.now()
+      if (now >= qrCooldownUntil) {
+        qrCooldownUntil = now + 4000
+        pushLog('[IPC] QR actualizado listo en /qr')
+      }
       return
     }
 
     if (msg?.type === 'restart') {
       const code = msg?.reasonCode
-      if (code === 408 || code === 428) {
+      if (code === 408 || code === 428 || code === 440) {
         const now = Date.now()
         if (now < qrCooldownUntil) return
         qrCooldownUntil = now + 5000
@@ -129,8 +165,8 @@ function startChild() {
     pushLog(`[IPC] ${JSON.stringify(msg)}`)
   })
 
-  child.on('exit', (code, signal) => {
-    child = null
+  currentChild.on('exit', (code, signal) => {
+    if (child === currentChild) child = null
     pushLog(`Proceso cerrado (code=${code ?? 'null'}, signal=${signal ?? 'null'})`)
 
     if (stopping) {
@@ -141,8 +177,8 @@ function startChild() {
     status = 'restarting'
     clearTimeout(restartTimer)
     restartTimer = setTimeout(() => {
-      if (!stopping) startChild()
-    }, 4000)
+      if (!stopping && !child) startChild()
+    }, 5000)
   })
 }
 
@@ -154,7 +190,9 @@ function stopChild() {
     return
   }
   pushLog('Deteniendo proceso hijo...')
-  child.kill('SIGTERM')
+  const target = child
+  child = null
+  target.kill('SIGKILL')
 }
 
 function renderPanelHtml() {
@@ -290,8 +328,10 @@ const server = http.createServer((req, res) => {
     stopping = false
     clearTimeout(restartTimer)
     if (child) {
-      child.once('exit', () => startChild())
-      child.kill('SIGTERM')
+      const target = child
+      child = null
+      target.once('exit', () => startChild())
+      target.kill('SIGKILL')
     } else {
       startChild()
     }
