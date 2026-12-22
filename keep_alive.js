@@ -93,6 +93,17 @@ if (url.pathname === '/') {
     return res.end(fs.readFileSync(htmlPath))
   }
 
+  if (url.pathname === '/qr') {
+    if (!lastQrImage) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+      return res.end('Aún no hay QR disponible')
+    }
+    const base64 = lastQrImage.replace(/^data:image\/\w+;base64,/, '')
+    const img = Buffer.from(base64, 'base64')
+    res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' })
+    return res.end(img)
+  }
+  
   if (url.pathname === '/api/state') {
     const credsDir = path.join(STORAGE_DIR, 'creds')
     const hasCreds = fs.existsSync(credsDir) && fs.readdirSync(credsDir).length > 0
