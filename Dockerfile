@@ -4,4 +4,4 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev
 COPY . .
-CMD ["npm", "start"]
+CMD ["node", "keep_alive.js"]
