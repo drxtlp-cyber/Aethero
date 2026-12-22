@@ -5,7 +5,7 @@ import { fork } from 'child_process'
 
 const PORT = process.env.PORT || 3000
 const PANEL_TOKEN = process.env.PANEL_TOKEN || ''
-const MAIN_PATH = process.env.MAIN_PATH || './src/main.js'
+const MAIN_PATH = process.env.MAIN_PATH || './main.js'
 const STORAGE_DIR = process.env.STORAGE || './storage'
 
 let child = null
