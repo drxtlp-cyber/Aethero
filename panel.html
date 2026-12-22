@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Aethero Panel</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background:#0f1115; color:#e6edf3; margin:0; padding:20px; }
+    .bar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:12px; }
+    button, input { background:#1c212b; color:#e6edf3; border:1px solid #30363d; padding:8px 12px; border-radius:8px; }
+    button { cursor:pointer; }
+    pre { background:#090b0e; border:1px solid #222730; padding:14px; border-radius:10px; height:65vh; overflow:auto; font-size:12px; }
+    .tag { padding:4px 10px; border-radius:999px; background:#21262d; font-size:12px; }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <strong>Aethero</strong>
+    <span class="tag" id="status">...</span>
+    <span class="tag" id="creds">creds: ?</span>
+    <button onclick="act('start')">Start</button>
+    <button onclick="act('restart')">Restart</button>
+    <button onclick="act('stop')">Stop</button>
+  </div>
+  <div class="bar">
+    <input id="inp" placeholder="Enviar input (ej. 2 o número)" />
+    <button onclick="sendInp()">Enviar</button>
+  </div>
+  <pre id="logs"></pre>
+  <script>
+    const token = new URLSearchParams(location.search).get('token') || '';
+    const hdr = token ? { 'Content-Type':'application/json', 'x-panel-token': token } : { 'Content-Type':'application/json' };
+    async function act(action, input='') {
+      await fetch('/api/action', { method:'POST', headers: hdr, body: JSON.stringify({ action, input }) });
+      poll();
+    }
+    function sendInp() {
+      const el = document.getElementById('inp');
+      act('input', el.value);
+      el.value = '';
+    }
+    async function poll() {
+      const q = token ? `?token=${encodeURIComponent(token)}` : '';
+      const r = await fetch('/api/state' + q);
+      if (!r.ok) return;
+      const d = await r.json();
+      document.getElementById('status').textContent = d.status;
+      document.getElementById('creds').textContent = 'creds: ' + (d.hasCreds ? 'ok' : 'vacío');
+      const pre = document.getElementById('logs');
+      pre.textContent = (d.logs || []).join('\n');
+      pre.scrollTop = pre.scrollHeight;
+    }
+    poll();
+    setInterval(poll, 2000);
+  </script>
+</body>
+</html>
