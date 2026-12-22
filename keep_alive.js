@@ -83,14 +83,14 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify({ error: 'Unauthorized' }))
   }
 
-  if (url.pathname === '/') {
+if (url.pathname === '/') {
     const htmlPath = path.resolve('./panel.html')
     if (!fs.existsSync(htmlPath)) {
       res.writeHead(404)
       return res.end('Falta panel.html')
     }
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-    return fs.end(fs.readFileSync(htmlPath))
+    return res.end(fs.readFileSync(htmlPath))
   }
 
   if (url.pathname === '/api/state') {
