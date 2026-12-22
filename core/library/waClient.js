@@ -18,6 +18,8 @@ import fs from 'fs/promises'
 import qrCode from 'qrcode'
 import pino from 'pino'
 
+EventEmitter.defaultMaxListeners = Math.max(EventEmitter.defaultMaxListeners, 25)
+
 const resolveWaVersion = async () => {
     try {
         const r = await fetchLatestWaWebVersion()
@@ -118,7 +120,6 @@ async function StartBot(object) {
         pino({ level: 'fatal' }).child({ level: 'fatal' })
     )
 
-    // Cache de metadata de grupos: evita que cada envio a un grupo consulte a WhatsApp.
     const groupCache = new GroupCache()
 
     const sockConfig = {
@@ -141,6 +142,8 @@ async function StartBot(object) {
     }
 
     const sock = makeWASocket(sockConfig)
+    if (typeof sock.setMaxListeners === 'function') sock.setMaxListeners(25)
+    if (sock.ev && typeof sock.ev.setMaxListeners === 'function') sock.ev.setMaxListeners(25)
 
     registerGroupCache(sock, groupCache)
 
@@ -216,6 +219,20 @@ async function StartBot(object) {
         object.events.emit('call', call)
     })
 
+    let settled = false
+    const safeResolve = (value) => {
+        if (settled) return
+        settled = true
+        for (const t of refreshTimers.values()) clearTimeout(t)
+        refreshTimers.clear()
+        object.resolve?.(value)
+    }
+
+    const cleanupSocket = () => {
+        try { sock.ev?.removeAllListeners() } catch {}
+        try { sock.end(undefined) } catch {}
+    }
+
     sock.ev.on('connection.update', async (update) => {
         const { lastDisconnect, connection, qr } = update
 
@@ -227,41 +244,45 @@ async function StartBot(object) {
 
         if (connection === 'close') {
             const reason = new Boom(lastDisconnect?.error)?.output?.statusCode || 'error'
+            cleanupSocket()
+
+            if (reason === DisconnectReason.connectionReplaced || reason === 440) {
+                object.events.emit('connection', { type: 'replaced', reasonCode: reason })
+                await new Promise((r) => setTimeout(r, 8000))
+                return safeResolve(null)
+            }
 
             if ([
                 DisconnectReason.restartRequired,
                 DisconnectReason.connectionLost,
                 DisconnectReason.connectionClosed,
                 DisconnectReason.unavailableService,
-                DisconnectReason.timedOut
+                DisconnectReason.timedOut,
+                503
             ].includes(reason)) {
                 object.events.emit('connection', { type: 'restart', reasonCode: reason })
-                object.resolve(null)
-            } else if ([
+                await new Promise((r) => setTimeout(r, reason === 503 ? 6000 : 2500))
+                return safeResolve(null)
+            }
+
+            if ([
                 DisconnectReason.loggedOut,
                 DisconnectReason.badSession,
                 DisconnectReason.multideviceMismatch,
                 DisconnectReason.forbidden
             ].includes(reason)) {
-                sock.ev.removeAllListeners()
-                sock.end(undefined)
                 object.events.emit('connection', { type: 'closed', reasonCode: reason })
                 const exists = await fs.access(object.folderPath).then(() => true).catch(() => false)
                 if (exists) await fs.rm(object.folderPath, { recursive: true, force: true })
-                object.resolve(null)
-            } else if (reason === DisconnectReason.connectionReplaced) {
-                object.events.emit('connection', { type: 'replaced', reasonCode: reason })
-                sock.ev.removeAllListeners()
-                sock.end(undefined)
-                object.resolve(null)
-            } else {
-                object.events.emit('connection', {
-                    type: 'error',
-                    reasonCode: reason,
-                    ...(lastDisconnect || {})
-                })
-                object.resolve(null)
+                return safeResolve(null)
             }
+
+            object.events.emit('connection', {
+                type: 'error',
+                reasonCode: reason,
+                ...(lastDisconnect || {})
+            })
+            return safeResolve(null)
         }
 
         if (connection === 'open') {
@@ -280,7 +301,7 @@ async function StartBot(object) {
                 data
             })
 
-            object.resolve(sock)
+            return safeResolve(sock)
         }
 
         if (qr && pinFlow) {
@@ -305,35 +326,44 @@ async function StartBot(object) {
 export class MakeClient {
     constructor(connection) {
         this.events = new EventEmitter()
+        this.events.setMaxListeners(25)
         this.connection = {
             ...CONNECTION,
             ...connection
         }
         this.sock = null
+        this._starting = false
     }
 
     async start(options) {
-        this.sock = await new Promise(async resolve =>
-            await StartBot({
-                connectOptions: this.connection,
-                ...options,
-                events: this.events,
-                resolve
+        if (this._starting) return this.sock
+        this._starting = true
+        try {
+            if (this.sock) await this.stop()
+            this.sock = await new Promise((resolve) => {
+                StartBot({
+                    connectOptions: this.connection,
+                    ...options,
+                    events: this.events,
+                    resolve
+                })
             })
-        )
-        return this.sock
+            return this.sock
+        } finally {
+            this._starting = false
+        }
     }
 
     async stop() {
         if (!this.sock) return
-        await this.sock.ev?.removeAllListeners()
-        await this.sock.end(undefined)
+        try { this.sock.ev?.removeAllListeners() } catch {}
+        try { this.sock.end(undefined) } catch {}
         this.sock = null
     }
 
     async restart(options = {}) {
         await this.stop()
-        await new Promise(resolve => setTimeout(resolve, 2000))
+        await new Promise(resolve => setTimeout(resolve, 2500))
         return await this.start({
             connectType: 'qr-code',
             ...options
@@ -342,7 +372,7 @@ export class MakeClient {
 
     async logged() {
         if (!this.sock) return
-        await this.sock.logout()
+        try { await this.sock.logout() } catch {}
         await this.stop()
         return true
     }
